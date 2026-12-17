@@ -24,8 +24,8 @@ for (const i of (Array.isArray(issue.items) ? issue.items : [])) { i.title = cle
 issue.leadParagraph = clean(issue.leadParagraph);
 for (const d of (Array.isArray(issue.digest) ? issue.digest : [])) d.text = clean(d.text);
 // «Коротко»: свои новости одной строкой от разведчика, которых нет среди полных новостей номера (Устав, раздел «Коротко»)
-const ko = Array.isArray(issue.korotko) ? issue.korotko : [];
-for (const k of ko) { k.text = clean(k.text); k.name = clean(k.name); }
+const koRaw = Array.isArray(issue.korotko) ? issue.korotko : [];
+for (const k of koRaw) { k.text = clean(k.text); k.name = clean(k.name); }
 const paras = (t) => String(t || "").split(/\n\s*\n/).map((x) => x.trim()).filter(Boolean);
 // ---- проверка входных данных: падаем громко, чтобы не выпустить сломанную страницу
 const errs = [];
@@ -47,23 +47,31 @@ if (!byId.has(issue.leadId)) errs.push(`leadId не найден: ${issue.leadId
 if (!issue.leadParagraph?.trim()) errs.push("leadParagraph пуст");
 if (issue.secondId && !byId.has(issue.secondId)) errs.push(`secondId не найден: ${issue.secondId}`);
 const dg = Array.isArray(issue.digest) ? issue.digest : [];
+const STOP = [/не\s+открыв/i, /не\s+открыл/i, /не\s+открыт/i, /не\s+удалось\s+(открыть|прочитать|проверить)/i, /тексты?\s+не\s+(открыт|прочит)/i, /по\s+заголовк/i, /по\s+сниппет/i, /неофициальн/i, /(^|\s)Что\s+дальше\s*:/i, /(^|\s)Статус\s*:/i, /Для\s+читателя/i, /(^|\s)(Совет|Рекомендуем|Советуем|Что\s+делать)\s*:?/i, /источник\S*\s+(недоступ|закрыт|не\s+отвеча)/i, /paywall/i, /\]\(|\bhttps?:\/\//i];
+const STOP_KO = STOP;
 const KO_MAX = cfg.korotkoMax ?? 8;
-if (!Array.isArray(issue.korotko)) errs.push(`нет поля korotko. Устав, раздел «Коротко»: возьми в «Находках» строки разведчика (Тип «Коротко», Статус «Новая», созданы за последние 30 часов), убери те, что про события из полных новостей номера, и положи до ${KO_MAX} лучших как korotko [{text, name, url}]. Если строк разведчика нет совсем, поставь korotko: [] и запиши это в «Заметки»`);
-else {
-  if (ko.length > KO_MAX) errs.push(`korotko: не больше ${KO_MAX} строк, сейчас ${ko.length}. Оставь самые важные`);
-  if (ko.length && ko.length < KO_MAX) warns.push(`korotko: ${ko.length} строк из ${KO_MAX}`);
-  if (!ko.length) warns.push("korotko пуст: вместо «Коротко» выведено «Главное за день»");
+if (!Array.isArray(issue.korotko)) errs.push(`нет поля korotko. Устав, раздел «Коротко»: возьми в «Находках» строки разведчика (Тип «Коротко», Статус «Новая», созданы за последние 30 часов), убери те, что про события из полных новостей номера, и положи до ${KO_MAX} лучших как korotko [{text, name, url}]. Если строк разведчика нет или некогда, просто поставь korotko: [] — номер выйдет со старым «Главным за день»`);
+// «Коротко» никогда не останавливает выпуск: плохие строки выбрасываются с предупреждением, пустой блок = старое «Главное за день»
+const ko = [];
+{
   const itemUrls = new Map(); for (const i of items) for (const s of (i.sources || [])) if (s.url) itemUrls.set(s.url.replace(/[#?].*$/, "").replace(/\/$/, ""), i.id);
   const seenKo = new Set();
-  ko.forEach((k, n) => {
-    const w = `korotko ${n + 1}`;
-    if (!k.text?.trim()) errs.push(`${w}: пустой text`);
-    if (!k.name?.trim() || !/^https?:\/\//.test(k.url || "")) errs.push(`${w}: нужны name и url источника`);
+  koRaw.forEach((k, n) => {
+    const w = `korotko ${n + 1} выброшена`;
     const u = String(k.url || "").replace(/[#?].*$/, "").replace(/\/$/, "");
-    if (itemUrls.has(u)) errs.push(`${w}: та же ссылка, что у полной новости ${itemUrls.get(u)}. «Коротко» не повторяет полосу: убери строку или замени другой`);
-    if (seenKo.has(u)) errs.push(`${w}: ссылка повторяется в «Коротко»`);
-    seenKo.add(u);
+    const len = String(k.text || "").length;
+    const bad = STOP_KO.find((re) => re.test(String(k.text || "")));
+    if (!k.text?.trim()) return warns.push(`${w}: пустой text`);
+    if (!k.name?.trim() || !/^https?:\/\//.test(k.url || "")) return warns.push(`${w}: нужны name и url источника`);
+    if (itemUrls.has(u)) return warns.push(`${w}: та же ссылка, что у полной новости ${itemUrls.get(u)}`);
+    if (seenKo.has(u)) return warns.push(`${w}: ссылка повторяется`);
+    if (bad) return warns.push(`${w}: служебная фраза «${String(k.text).match(bad)[0].trim()}»`);
+    if (len > 140) return warns.push(`${w}: ${len} знаков, больше 140`);
+    if (ko.length >= KO_MAX) return warns.push(`${w}: больше ${KO_MAX} строк`);
+    seenKo.add(u); ko.push(k);
   });
+  if (Array.isArray(issue.korotko) && ko.length && ko.length < KO_MAX) warns.push(`korotko: ${ko.length} строк из ${KO_MAX}`);
+  if (Array.isArray(issue.korotko) && !ko.length) warns.push("korotko пуст: вместо «Коротко» выведено «Главное за день»");
 }
 const showKo = ko.length > 0;
 if (!showKo && (dg.length < cfg.digestMin || dg.length > cfg.digestMax)) errs.push(`digest: нужно ${cfg.digestMin}–${cfg.digestMax} пунктов, сейчас ${dg.length}`);
@@ -80,7 +88,6 @@ if (easy.length < 1) errs.push("нет ни одного изи-ньюз (по �
 const LIM = { lead: [500, 900], second: [300, 450], brief: [200, 350], story: [200, 350], easy: [250, 450], digest: [0, 110], korotko: [40, 140], ...cfg.limits };
 const range = (n, [min, max], what) => { if (n > max) errs.push(`${what}: ${n} знаков, потолок ${max}. Сократи, оставь суть`); else if (n < min) warns.push(`${what}: ${n} знаков, меньше ${min}`); };
 // ---- стоп-лист: разговор о процессе работы журналиста в газете недопустим
-const STOP = [/не\s+открыв/i, /не\s+открыл/i, /не\s+открыт/i, /не\s+удалось\s+(открыть|прочитать|проверить)/i, /тексты?\s+не\s+(открыт|прочит)/i, /по\s+заголовк/i, /по\s+сниппет/i, /неофициальн/i, /(^|\s)Что\s+дальше\s*:/i, /(^|\s)Статус\s*:/i, /Для\s+читателя/i, /(^|\s)(Совет|Рекомендуем|Советуем|Что\s+делать)\s*:?/i, /источник\S*\s+(недоступ|закрыт|не\s+отвеча)/i, /paywall/i, /\]\(|\bhttps?:\/\//i];
 const stop = (t, what) => { for (const re of STOP) { const m = String(t).match(re); if (m) { errs.push(`${what}: служебная или недопустимая фраза «${m[0].trim()}». Перепиши по-газетному`); break; } } };
 const leadLen = paras(issue.leadParagraph).join(" ").length;
 range(leadLen, LIM.lead, "главная новость");
@@ -93,7 +100,6 @@ for (const i of items) {
   range(i.summary.length, i.easy ? LIM.easy : LIM.story, `${i.id}`);
 }
 if (!showKo) for (const d of dg) { stop(d.text, `digest ${d.id}`); range(d.text.length, LIM.digest, `digest ${d.id}`); }
-ko.forEach((k, n) => { stop(k.text, `korotko ${n + 1}`); range(String(k.text || "").length, LIM.korotko, `korotko ${n + 1}`); });
 const leadItem = byId.get(issue.leadId);
 if (leadItem && !leadItem.image) warns.push("у главной новости нет фото (image)");
 const st = issue.staff;
