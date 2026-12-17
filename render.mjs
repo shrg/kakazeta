@@ -13,7 +13,7 @@ const issue = JSON.parse(readFileSync(arg("--issue", join(here, "issue.json")), 
 const OUT = arg("--out", join(here, "out"));
 const L = {
   volume: "№", edition: "Утренний выпуск", weather: "Погода", dayUpTo: "днём до",
-  digest: "Главное за день", almanac: "Альманах", sunrise: "Восход", sunset: "Закат",
+  digest: "Главное за день", korotko: "Коротко", almanac: "Альманах", sunrise: "Восход", sunset: "Закат",
   sources: "Источники", easy: "Изи-ньюз", weekend: "Выходные и съёмка", staffLine: (a, r) => `Журналистов в редакции: ${a} · отметились в этом выпуске: ${r}`,
   ...cfg.labels,
 };
@@ -23,6 +23,9 @@ const clean = (t) => String(t || "").replace(/\[([^\]]+)\]\((?:https?:\/\/)[^)]*
 for (const i of (Array.isArray(issue.items) ? issue.items : [])) { i.title = clean(i.title); i.summary = clean(i.summary); }
 issue.leadParagraph = clean(issue.leadParagraph);
 for (const d of (Array.isArray(issue.digest) ? issue.digest : [])) d.text = clean(d.text);
+// «Коротко»: свои новости одной строкой от разведчика, которых нет среди полных новостей номера (Устав, раздел «Коротко»)
+const ko = Array.isArray(issue.korotko) ? issue.korotko : [];
+for (const k of ko) { k.text = clean(k.text); k.name = clean(k.name); }
 const paras = (t) => String(t || "").split(/\n\s*\n/).map((x) => x.trim()).filter(Boolean);
 // ---- проверка входных данных: падаем громко, чтобы не выпустить сломанную страницу
 const errs = [];
@@ -44,9 +47,28 @@ if (!byId.has(issue.leadId)) errs.push(`leadId не найден: ${issue.leadId
 if (!issue.leadParagraph?.trim()) errs.push("leadParagraph пуст");
 if (issue.secondId && !byId.has(issue.secondId)) errs.push(`secondId не найден: ${issue.secondId}`);
 const dg = Array.isArray(issue.digest) ? issue.digest : [];
-if (dg.length < cfg.digestMin || dg.length > cfg.digestMax) errs.push(`digest: нужно ${cfg.digestMin}–${cfg.digestMax} пунктов, сейчас ${dg.length}`);
-for (const d of dg) if (!byId.has(d.id) || !d.text?.trim()) errs.push(`digest: неизвестный id или пустой text: ${d.id}`);
-{ const seen = new Set(); for (const d of dg) { if (seen.has(d.id)) errs.push(`digest: новость ${d.id} встречается больше одного раза, один пункт на новость`); seen.add(d.id); } }
+const KO_MAX = cfg.korotkoMax ?? 8;
+if (!Array.isArray(issue.korotko)) errs.push(`нет поля korotko. Устав, раздел «Коротко»: возьми в «Находках» строки разведчика (Тип «Коротко», Статус «Новая», созданы за последние 30 часов), убери те, что про события из полных новостей номера, и положи до ${KO_MAX} лучших как korotko [{text, name, url}]. Если строк разведчика нет совсем, поставь korotko: [] и запиши это в «Заметки»`);
+else {
+  if (ko.length > KO_MAX) errs.push(`korotko: не больше ${KO_MAX} строк, сейчас ${ko.length}. Оставь самые важные`);
+  if (ko.length && ko.length < KO_MAX) warns.push(`korotko: ${ko.length} строк из ${KO_MAX}`);
+  if (!ko.length) warns.push("korotko пуст: вместо «Коротко» выведено «Главное за день»");
+  const itemUrls = new Map(); for (const i of items) for (const s of (i.sources || [])) if (s.url) itemUrls.set(s.url.replace(/[#?].*$/, "").replace(/\/$/, ""), i.id);
+  const seenKo = new Set();
+  ko.forEach((k, n) => {
+    const w = `korotko ${n + 1}`;
+    if (!k.text?.trim()) errs.push(`${w}: пустой text`);
+    if (!k.name?.trim() || !/^https?:\/\//.test(k.url || "")) errs.push(`${w}: нужны name и url источника`);
+    const u = String(k.url || "").replace(/[#?].*$/, "").replace(/\/$/, "");
+    if (itemUrls.has(u)) errs.push(`${w}: та же ссылка, что у полной новости ${itemUrls.get(u)}. «Коротко» не повторяет полосу: убери строку или замени другой`);
+    if (seenKo.has(u)) errs.push(`${w}: ссылка повторяется в «Коротко»`);
+    seenKo.add(u);
+  });
+}
+const showKo = ko.length > 0;
+if (!showKo && (dg.length < cfg.digestMin || dg.length > cfg.digestMax)) errs.push(`digest: нужно ${cfg.digestMin}–${cfg.digestMax} пунктов, сейчас ${dg.length}`);
+if (!showKo) for (const d of dg) if (!byId.has(d.id) || !d.text?.trim()) errs.push(`digest: неизвестный id или пустой text: ${d.id}`);
+if (!showKo) { const seen = new Set(); for (const d of dg) { if (seen.has(d.id)) errs.push(`digest: новость ${d.id} встречается больше одного раза, один пункт на новость`); seen.add(d.id); } }
 if (!/^\d{4}-\d{2}-\d{2}$/.test(issue.issueDate || "")) errs.push("issueDate должен быть YYYY-MM-DD");
 const dayMs = (s) => { const [y, m, d] = s.split("-").map(Number); return Date.UTC(y, m - 1, d); };
 const issueNo = errs.length ? 0 : Math.round((dayMs(issue.issueDate) - dayMs(cfg.firstIssueDate)) / 86400000) + 1;
@@ -55,7 +77,7 @@ const easy = items.filter((i) => i.easy);
 if (easy.length < 1) errs.push("нет ни одного изи-ньюз (по правилам 1–2 в каждом выпуске): прочитай вид «Запас» и добавь");
 
 // ---- объём текста: потолки жёсткие (ошибка, редактор обязан сократить), минимумы мягкие (предупреждение)
-const LIM = { lead: [500, 900], second: [300, 450], brief: [200, 350], story: [200, 350], easy: [250, 450], digest: [0, 110], ...cfg.limits };
+const LIM = { lead: [500, 900], second: [300, 450], brief: [200, 350], story: [200, 350], easy: [250, 450], digest: [0, 110], korotko: [40, 140], ...cfg.limits };
 const range = (n, [min, max], what) => { if (n > max) errs.push(`${what}: ${n} знаков, потолок ${max}. Сократи, оставь суть`); else if (n < min) warns.push(`${what}: ${n} знаков, меньше ${min}`); };
 // ---- стоп-лист: разговор о процессе работы журналиста в газете недопустим
 const STOP = [/не\s+открыв/i, /не\s+открыл/i, /не\s+открыт/i, /не\s+удалось\s+(открыть|прочитать|проверить)/i, /тексты?\s+не\s+(открыт|прочит)/i, /по\s+заголовк/i, /по\s+сниппет/i, /неофициальн/i, /(^|\s)Что\s+дальше\s*:/i, /(^|\s)Статус\s*:/i, /Для\s+читателя/i, /(^|\s)(Совет|Рекомендуем|Советуем|Что\s+делать)\s*:?/i, /источник\S*\s+(недоступ|закрыт|не\s+отвеча)/i, /paywall/i, /\]\(|\bhttps?:\/\//i];
@@ -70,7 +92,8 @@ for (const i of items) {
   if (i.id === issue.leadId || i.id === issue.secondId) continue;
   range(i.summary.length, i.easy ? LIM.easy : LIM.story, `${i.id}`);
 }
-for (const d of dg) { stop(d.text, `digest ${d.id}`); range(d.text.length, LIM.digest, `digest ${d.id}`); }
+if (!showKo) for (const d of dg) { stop(d.text, `digest ${d.id}`); range(d.text.length, LIM.digest, `digest ${d.id}`); }
+ko.forEach((k, n) => { stop(k.text, `korotko ${n + 1}`); range(String(k.text || "").length, LIM.korotko, `korotko ${n + 1}`); });
 const leadItem = byId.get(issue.leadId);
 if (leadItem && !leadItem.image) warns.push("у главной новости нет фото (image)");
 const st = issue.staff;
@@ -106,7 +129,8 @@ const leadHtml = `<article class="lead">${IMG(lead, "fig big")}<div class="kick"
 const secondHtml = second ? `<article class="second">${IMG(second, "fig mid")}<div class="kick">${kick(second)}</div><h3>${link(second, esc(second.title))}</h3>
 <p class="body">${esc(second.summary)}</p>${src(second)}</article>` : "";
 const brief = (i) => `<div class="brief">${IMG(i, "thumb")}<h4>${link(i, esc(i.title))}</h4><p class="bsum">${esc(i.summary)}</p>${src(i)}</div>`;
-const digest = dg.map((d, n) => { const i = byId.get(d.id); return `<li><span class="n">${n + 1}</span><div>${link(i, esc(i.title))}<small>${esc(d.text)}</small></div></li>`; }).join("");
+const korotkoHtml = ko.map((k, n) => `<li><span class="n">${n + 1}</span><div><a href="${esc(k.url)}" target="_blank" rel="noopener">${esc(k.text)}</a><small>${esc(k.name)}</small></div></li>`).join("");
+const digest = showKo ? "" : dg.map((d, n) => { const i = byId.get(d.id); return `<li><span class="n">${n + 1}</span><div>${link(i, esc(i.title))}<small>${esc(d.text)}</small></div></li>`; }).join("");
 
 // ---- рубрики: порядок из issue.rubrics, остальные по первому появлению; изи-ньюз последним
 const order = [...(issue.rubrics || [])];
@@ -167,7 +191,7 @@ const build = (base) => `<!doctype html><html lang="${esc(cfg.lang)}"><head><met
 <div class="tag">${esc(cfg.tagline)}</div>
 <div class="date"><button type="button" class="dt" id="dt" aria-haspopup="dialog" aria-label="Архив выпусков">${esc(dateStr)}</button><div id="cal" class="cal" role="dialog" aria-label="Архив выпусков" hidden></div><span>${esc(L.edition)}</span>${weather ? `<span>${esc(L.weather)}: ${esc(weather)}</span>` : ""}</div>
 <main class="page"><div class="front"><div class="c1" id="c1">${leadHtml}</div><div class="c2" id="c2">${secondHtml}${briefs.map(brief).join("")}</div>
-<aside class="side"><div class="boxx dg"><h6>${esc(L.digest)}</h6><ol>${digest}</ol></div>${weekendBox}${almanac}</aside></div>
+<aside class="side">${showKo ? `<div class="boxx dg ko"><h6>${esc(L.korotko)}</h6><ol>${korotkoHtml}</ol></div>` : `<div class="boxx dg"><h6>${esc(L.digest)}</h6><ol>${digest}</ol></div>`}${weekendBox}${almanac}</aside></div>
 <div class="desks">${desks}</div></main>
 ${staffOk ? `<footer>${esc(L.staffLine(st.active, st.reported))}</footer>` : ""}
 </div><script>${calScript(base)}</script><script>${balScript}</script></body></html>`;
