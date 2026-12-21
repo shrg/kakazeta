@@ -14,7 +14,7 @@ const OUT = arg("--out", join(here, "out"));
 const L = {
   volume: "№", edition: "Утренний выпуск", weather: "Погода", dayUpTo: "днём до",
   digest: "Главное за день", korotko: "Коротко", almanac: "Альманах", sunrise: "Восход", sunset: "Закат",
-  sources: "Источники", easy: "Изи-ньюз", weekend: "Выходные и съёмка", staffLine: (a, r) => `Журналистов в редакции: ${a} · отметились в этом выпуске: ${r}`,
+  sources: "Источники", easy: "Изи-ньюз", quiet: "Проверили, тишина", weekend: "Выходные и съёмка", staffLine: (a, r) => `Журналистов в редакции: ${a} · отметились в этом выпуске: ${r}`,
   ...cfg.labels,
 };
 
@@ -102,6 +102,16 @@ for (const i of items) {
 if (!showKo) for (const d of dg) { stop(d.text, `digest ${d.id}`); range(d.text.length, LIM.digest, `digest ${d.id}`); }
 const leadItem = byId.get(issue.leadId);
 if (leadItem && !leadItem.image) warns.push("у главной новости нет фото (image)");
+// «Проверили, тишина» (Устав, решение Вани 13 декабря): по воскресеньям одна короткая строка, какие журналисты проверили свои темы и ничего не нашли.
+// Необязательное поле quiet (строка). Никогда не останавливает выпуск: плохая строка выбрасывается с предупреждением.
+let quiet = "";
+if (issue.quiet != null && issue.quiet !== "") {
+  const q = clean(Array.isArray(issue.quiet) ? issue.quiet.join(", ") : issue.quiet);
+  const bad = STOP.find((re) => re.test(q));
+  if (typeof q !== "string" || q.length < 10 || q.length > 400) warns.push(`quiet выброшен: нужно 10–400 знаков, сейчас ${q.length}`);
+  else if (bad) warns.push(`quiet выброшен: служебная фраза «${String(q.match(bad)[0]).trim()}»`);
+  else quiet = q;
+}
 const st = issue.staff;
 if (!st || !Number.isInteger(st.active) || !Number.isInteger(st.reported) || st.reported > st.active || st.active < 0) warns.push("staff: нужны целые active и reported (reported ≤ active); служебная строка не выведена");
 if (!issue.weekend) warns.push("нет блока weekend");
@@ -197,7 +207,7 @@ const build = (base) => `<!doctype html><html lang="${esc(cfg.lang)}"><head><met
 <div class="tag">${esc(cfg.tagline)}</div>
 <div class="date"><button type="button" class="dt" id="dt" aria-haspopup="dialog" aria-label="Архив выпусков">${esc(dateStr)}</button><div id="cal" class="cal" role="dialog" aria-label="Архив выпусков" hidden></div><span>${esc(L.edition)}</span>${weather ? `<span>${esc(L.weather)}: ${esc(weather)}</span>` : ""}</div>
 <main class="page"><div class="front"><div class="c1" id="c1">${leadHtml}</div><div class="c2" id="c2">${secondHtml}${briefs.map(brief).join("")}</div>
-<aside class="side">${showKo ? `<div class="boxx dg ko"><h6>${esc(L.korotko)}</h6><ol>${korotkoHtml}</ol></div>` : `<div class="boxx dg"><h6>${esc(L.digest)}</h6><ol>${digest}</ol></div>`}${weekendBox}${almanac}</aside></div>
+<aside class="side">${showKo ? `<div class="boxx dg ko"><h6>${esc(L.korotko)}</h6><ol>${korotkoHtml}</ol></div>` : `<div class="boxx dg"><h6>${esc(L.digest)}</h6><ol>${digest}</ol></div>`}${quiet ? `<div class="boxx qt"><h6>${esc(L.quiet)}</h6><p class="verdict">${esc(quiet)}</p></div>` : ""}${weekendBox}${almanac}</aside></div>
 <div class="desks">${desks}</div></main>
 ${staffOk ? `<footer>${esc(L.staffLine(st.active, st.reported))}</footer>` : ""}
 </div><script>${calScript(base)}</script><script>${balScript}</script></body></html>`;
